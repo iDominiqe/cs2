@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   Server,
   Plus,
@@ -17,7 +18,8 @@ import {
   Play,
 } from 'lucide-react';
 import { Cs2ServerEntry, Language } from '../types';
-import { apiAddServer, apiCheckServerEdge, fetchServers } from '../utils/api';
+import { apiCheckServerEdge } from '../utils/api';
+import { useAddServerMutation, useServersQuery } from '../hooks/useAegisQueries';
 import { soundFX } from '../utils/sound';
 
 interface ServerMonitorViewProps {
@@ -41,8 +43,19 @@ interface LocalCheckResp {
 }
 
 export const ServerMonitorView: React.FC<ServerMonitorViewProps> = ({ lang, currentNickname }) => {
-  const [servers, setServers] = useState<Cs2ServerEntry[]>([]);
-  const [dbSource, setDbSource] = useState<'d1' | 'local'>('local');
+  const qc = useQueryClient();
+  const serversQuery = useServersQuery();
+  const addServerMut = useAddServerMutation();
+
+  const servers = serversQuery.data?.servers ?? [];
+  const dbSource = serversQuery.data?.source ?? 'local';
+
+  const setServersCache = (updater: (prev: Cs2ServerEntry[]) => Cs2ServerEntry[]) => {
+    qc.setQueryData<{ servers: Cs2ServerEntry[]; source: 'd1' | 'local' }>(['servers'], (old) => {
+      if (!old) return old;
+      return { ...old, servers: updater(old.servers) };
+    });
+  };
   const [search, setSearch] = useState('');
   const [modeFilter, setModeFilter] = useState<'ALL' | Cs2ServerEntry['mode']>('ALL');
 
@@ -100,7 +113,7 @@ export const ServerMonitorView: React.FC<ServerMonitorViewProps> = ({ lang, curr
           const mapByAddr = new Map<string, LocalCheckResp>(
             data.results.map((r: LocalCheckResp) => [r.addr, r])
           );
-          setServers((prev) =>
+          setServersCache((prev) =>
             prev.map((srv) => {
               const hit = mapByAddr.get(srv.addr);
               if (!hit) return srv;
@@ -126,7 +139,7 @@ export const ServerMonitorView: React.FC<ServerMonitorViewProps> = ({ lang, curr
       // Edge fallback via /api/servers/check (Valve Steam Master API)
       const checks = await Promise.all(list.slice(0, 12).map((s) => apiCheckServerEdge(s.addr)));
       const byAddr = new Map(checks.map((c) => [c.addr, c]));
-      setServers((prev) =>
+      setServersCache((prev) =>
         prev.map((srv) => {
           const hit = byAddr.get(srv.addr);
           if (!hit) return srv;
@@ -149,18 +162,12 @@ export const ServerMonitorView: React.FC<ServerMonitorViewProps> = ({ lang, curr
   };
 
   useEffect(() => {
-    (async () => {
-      const [{ servers: loaded, source }, localOk] = await Promise.all([
-        fetchServers(),
-        checkLocalHealth(),
-      ]);
-      setServers(loaded);
-      setDbSource(source);
-      if (localOk) {
-        refreshServersStatus(loaded, true);
+    checkLocalHealth().then((localOk) => {
+      if (localOk && servers.length > 0) {
+        refreshServersStatus(servers, true);
       }
-    })();
-  }, []);
+    });
+  }, [servers.length]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -220,7 +227,7 @@ export const ServerMonitorView: React.FC<ServerMonitorViewProps> = ({ lang, curr
 
     setAdding(true);
     soundFX.playAction();
-    const res = await apiAddServer({
+    const res = await addServerMut.mutateAsync({
       addr,
       name: newName.trim() || `CS2 Server (${addr})`,
       map: newMap.trim() || 'de_mirage',
@@ -237,7 +244,6 @@ export const ServerMonitorView: React.FC<ServerMonitorViewProps> = ({ lang, curr
     }
 
     let created = res.server;
-    // If local checker is running, enrich immediately via UDP A2S
     if (checkerOnline) {
       try {
         const r = await fetch(`${checkerUrl.replace(/\/$/, '')}/check?addr=${encodeURIComponent(addr)}`);
@@ -254,11 +260,11 @@ export const ServerMonitorView: React.FC<ServerMonitorViewProps> = ({ lang, curr
             vac: a2s.vac ?? created.vac,
             source: 'local-a2s',
           };
+          setServersCache((prev) => [created, ...prev.filter((x) => x.addr !== created.addr)]);
         }
       } catch {}
     }
 
-    setServers((prev) => [created, ...prev.filter((x) => x.addr !== created.addr)]);
     setAddOpen(false);
     setNewAddr('');
     setNewName('');

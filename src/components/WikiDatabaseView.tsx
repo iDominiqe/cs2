@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   Search,
   Database,
@@ -15,6 +16,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Crown,
+  Box,
 } from 'lucide-react';
 import {
   EquippedMedal,
@@ -46,6 +48,9 @@ import {
 } from '../utils/csgoApi';
 import { priceForRoll, wearFromFloat } from '../data/skins';
 import { soundFX } from '../utils/sound';
+import { useWikiCategoryQuery } from '../hooks/useAegisQueries';
+
+const ThreeSkinStage = lazy(() => import('./ThreeSkinStage'));
 
 interface WikiDatabaseViewProps {
   lang: Language;
@@ -73,16 +78,36 @@ export const WikiDatabaseView: React.FC<WikiDatabaseViewProps> = ({
   onEquipMedal,
   playerNickname,
 }) => {
+  const qc = useQueryClient();
   const [tab, setTab] = useState<WikiTab>('skins');
-  const [skins, setSkins] = useState<WikiSkinItem[]>([]);
-  const [crates, setCrates] = useState<WikiCrateItem[]>([]);
-  const [stickers, setStickers] = useState<WikiStickerItem[]>([]);
-  const [patches, setPatches] = useState<WikiPatchItem[]>([]);
-  const [collectibles, setCollectibles] = useState<WikiCollectibleItem[]>([]);
-
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [limit, setLimit] = useState(PAGE_SIZE);
+
+  const skinsQuery = useWikiCategoryQuery<WikiSkinItem>('skins');
+  const cratesQuery = useWikiCategoryQuery<WikiCrateItem>('crates');
+  const stickersQuery = useWikiCategoryQuery<WikiStickerItem>('stickers');
+  const patchesQuery = useWikiCategoryQuery<WikiPatchItem>('patches');
+  const collectiblesQuery = useWikiCategoryQuery<WikiCollectibleItem>('collectibles');
+
+  const skins = skinsQuery.data ?? [];
+  const crates = cratesQuery.data ?? [];
+  const stickers = stickersQuery.data ?? [];
+  const patches = patchesQuery.data ?? [];
+  const collectibles = collectiblesQuery.data ?? [];
+
+  const activeQuery =
+    tab === 'skins'
+      ? skinsQuery
+      : tab === 'crates'
+      ? cratesQuery
+      : tab === 'stickers'
+      ? stickersQuery
+      : tab === 'patches'
+      ? patchesQuery
+      : collectiblesQuery;
+
+  const loading = activeQuery.isLoading || activeQuery.isFetching;
+  const error = activeQuery.error instanceof Error ? activeQuery.error.message : activeQuery.error ? 'Failed to load CS2 API' : null;
+  const [inspectMode, setInspectMode] = useState<'3d' | '2d'>('3d');
 
   // Common filters
   const [search, setSearch] = useState('');
@@ -115,36 +140,16 @@ export const WikiDatabaseView: React.FC<WikiDatabaseViewProps> = ({
   const [tilt, setTilt] = useState({ rx: 0, ry: 0 });
 
   const loadCategory = async (target: WikiTab) => {
-    setError(null);
-    setLoading(true);
-    try {
-      if (target === 'skins') {
-        const data = await fetchWikiCategory<WikiSkinItem>('skins');
-        setSkins(data);
-      } else if (target === 'crates') {
-        const data = await fetchWikiCategory<WikiCrateItem>('crates');
-        setCrates(data);
-      } else if (target === 'stickers') {
-        const data = await fetchWikiCategory<WikiStickerItem>('stickers');
-        setStickers(data);
-      } else if (target === 'patches') {
-        const data = await fetchWikiCategory<WikiPatchItem>('patches');
-        setPatches(data);
-      } else {
-        const data = await fetchWikiCategory<WikiCollectibleItem>('collectibles');
-        setCollectibles(data);
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load CS2 API');
-    } finally {
-      setLoading(false);
-    }
+    if (target === 'skins') await skinsQuery.refetch();
+    else if (target === 'crates') await cratesQuery.refetch();
+    else if (target === 'stickers') await stickersQuery.refetch();
+    else if (target === 'patches') await patchesQuery.refetch();
+    else await collectiblesQuery.refetch();
   };
 
   useEffect(() => {
     setLimit(PAGE_SIZE);
     setRarityFilter('ALL');
-    loadCategory(tab);
   }, [tab]);
 
   const showToast = (msg: string) => {
@@ -285,8 +290,11 @@ export const WikiDatabaseView: React.FC<WikiDatabaseViewProps> = ({
   const openCrateById = async (crateId: string) => {
     let list = crates;
     if (list.length === 0) {
-      list = await fetchWikiCategory<WikiCrateItem>('crates');
-      setCrates(list);
+      list = await qc.fetchQuery({
+        queryKey: ['wiki', 'crates'],
+        queryFn: () => fetchWikiCategory<WikiCrateItem>('crates'),
+        staleTime: Infinity,
+      });
     }
     const found = list.find((c) => c.id === crateId);
     if (found) {
@@ -994,25 +1002,62 @@ export const WikiDatabaseView: React.FC<WikiDatabaseViewProps> = ({
               <div
                 onMouseMove={handleModalMove}
                 onMouseLeave={() => setTilt({ rx: 0, ry: 0 })}
-                className="relative flex flex-col items-center justify-center overflow-hidden rounded-xl border border-slate-800 bg-[#050811] p-5 md:col-span-5"
+                className="relative flex flex-col items-center justify-center overflow-hidden rounded-xl border border-slate-800 bg-[#050811] p-4 md:col-span-5"
                 style={{ perspective: '900px' }}
               >
-                <div
-                  className="pointer-events-none absolute inset-0 opacity-60"
-                  style={{
-                    background: `radial-gradient(circle at 50% 50%, ${
-                      selected.item.rarity?.color || '#00f0ff'
-                    }44, transparent 70%)`,
-                  }}
-                />
-                <img
-                  src={selected.item.image}
-                  alt={selected.item.name}
-                  className="relative z-10 h-44 w-full object-contain transition-transform duration-150 ease-out drop-shadow-[0_14px_24px_rgba(0,0,0,0.9)]"
-                  style={{
-                    transform: `rotateX(${tilt.rx}deg) rotateY(${tilt.ry}deg) scale(1.06)`,
-                  }}
-                />
+                <div className="mb-2 flex w-full justify-end gap-1">
+                  {(['3d', '2d'] as const).map((m) => (
+                    <button
+                      key={m}
+                      onClick={() => setInspectMode(m)}
+                      className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                        inspectMode === m
+                          ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/50'
+                          : 'bg-slate-900 text-slate-400 border border-slate-800'
+                      }`}
+                    >
+                      <Box className="h-3 w-3" />
+                      {m === '3d' ? '3D WebGL' : '2D HD'}
+                    </button>
+                  ))}
+                </div>
+
+                {inspectMode === '3d' && selected.item.image ? (
+                  <Suspense
+                    fallback={
+                      <div className="flex h-48 w-full items-center justify-center font-mono text-xs text-cyan-300">
+                        Loading Three.js 3D...
+                      </div>
+                    }
+                  >
+                    <ThreeSkinStage
+                      imageUrl={selected.item.image}
+                      rarityColor={selected.item.rarity?.color || '#00f0ff'}
+                      className="h-48 w-full"
+                    />
+                  </Suspense>
+                ) : (
+                  <>
+                    <div
+                      className="pointer-events-none absolute inset-0 opacity-60"
+                      style={{
+                        background: `radial-gradient(circle at 50% 50%, ${
+                          selected.item.rarity?.color || '#00f0ff'
+                        }44, transparent 70%)`,
+                      }}
+                    />
+                    <img
+                      src={selected.item.image}
+                      alt={selected.item.name}
+                      referrerPolicy="no-referrer"
+                      className="relative z-10 h-44 w-full object-contain transition-transform duration-150 ease-out drop-shadow-[0_14px_24px_rgba(0,0,0,0.9)]"
+                      style={{
+                        transform: `rotateX(${tilt.rx}deg) rotateY(${tilt.ry}deg) scale(1.06)`,
+                      }}
+                    />
+                  </>
+                )}
+
                 <span className="mt-2 font-mono text-[10px] text-slate-500">
                   <Sparkles className="mr-1 inline h-3 w-3 text-cyan-400" />
                   {lang === 'ru' ? 'Наведите для 3D-осмотра' : 'Move cursor for 3D tilt'}

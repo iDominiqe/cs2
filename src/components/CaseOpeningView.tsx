@@ -101,28 +101,40 @@ export const CaseOpeningView: React.FC<CaseOpeningViewProps> = ({
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const trackRefs = useRef<Array<HTMLDivElement | null>>([]);
-  const rafRef = useRef<number | null>(null);
+  const tickRafRef = useRef<number | null>(null);
+  const finishTimerRef = useRef<number | null>(null);
 
   const totalCost = Number((activeCase.price * count).toFixed(2));
 
+  const stopAnimLoops = () => {
+    if (tickRafRef.current !== null) {
+      cancelAnimationFrame(tickRafRef.current);
+      tickRafRef.current = null;
+    }
+    if (finishTimerRef.current !== null) {
+      window.clearTimeout(finishTimerRef.current);
+      finishTimerRef.current = null;
+    }
+  };
+
   useEffect(() => {
-    return () => {
-      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
-    };
+    return () => stopAnimLoops();
   }, []);
 
-  // Build clean idle preview strip when switching case
+  // Clean idle preview strip when switching case
   useEffect(() => {
     if (spinning) return;
-    if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+    stopAnimLoops();
     const preview: SkinTemplate[] = Array.from({ length: 24 }, () => pickWeighted(activeCase));
     setStrips([preview]);
     setLanded(false);
     setWonItems(null);
     setSpinId((id) => id + 1);
     requestAnimationFrame(() => {
-      if (trackRefs.current[0]) {
-        trackRefs.current[0].style.transform = `translate3d(${START_OFFSET}px, 0, 0)`;
+      const el = trackRefs.current[0];
+      if (el) {
+        el.style.transition = 'none';
+        el.style.transform = `translate3d(${START_OFFSET}px, 0, 0)`;
       }
     });
   }, [activeCase]);
@@ -138,8 +150,7 @@ export const CaseOpeningView: React.FC<CaseOpeningViewProps> = ({
       return;
     }
 
-    if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
-
+    stopAnimLoops();
     soundFX.playAction();
     setWonItems(null);
     setLanded(false);
@@ -166,7 +177,8 @@ export const CaseOpeningView: React.FC<CaseOpeningViewProps> = ({
     setSpinId(nextSpinId);
     setStrips(nextStrips);
 
-    const durationMs = fastSpin ? 1850 : 5200;
+    const durationMs = fastSpin ? 1850 : 5400;
+    const durationSec = (durationMs / 1000).toFixed(2);
     const viewWidth = containerRef.current?.clientWidth ?? 820;
     const centerX = viewWidth / 2;
 
@@ -175,75 +187,96 @@ export const CaseOpeningView: React.FC<CaseOpeningViewProps> = ({
       return -(WIN_INDEX * SLOT_STEP + CARD_W / 2 - centerX + jitter);
     });
 
-    // Reset all tracks to START_OFFSET immediately after mount, then run rAF loop
+    let finalized = false;
+    const finalizeSpin = () => {
+      if (finalized) return;
+      finalized = true;
+      stopAnimLoops();
+      setSpinning(false);
+      setLanded(true);
+      setWonItems(results);
+      onAddInventory(results);
+
+      const hasGold = results.some((r) => r.rarity === 'gold');
+      const hasHigh = results.some((r) => r.rarity === 'covert' || r.rarity === 'classified');
+      if (hasGold || hasHigh) {
+        soundFX.playRareDrop(hasGold);
+      }
+
+      results.forEach((r) => {
+        if (r.rarity === 'gold' || r.rarity === 'covert' || r.rarity === 'classified') {
+          onRecordRareDrop({
+            id: `drp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            player: playerNickname,
+            caseId: activeCase.id,
+            caseName: activeCase.nameEn,
+            weapon: r.weapon,
+            skinName: r.skinName,
+            rarity: r.rarity,
+            silhouette: r.silhouette,
+            palette: r.palette,
+            imageUrl: r.imageUrl,
+            price: r.price,
+            statTrak: r.statTrak,
+            createdAt: Date.now(),
+          });
+        }
+      });
+    };
+
+    // Mount fresh tracks at START_OFFSET, force layout commit, then trigger GPU cubic-bezier transition
     requestAnimationFrame(() => {
       for (let t = 0; t < effectiveCount; t++) {
         const el = trackRefs.current[t];
-        if (el) el.style.transform = `translate3d(${START_OFFSET}px, 0, 0)`;
+        if (!el) continue;
+        el.style.transition = 'none';
+        el.style.transform = `translate3d(${START_OFFSET}px, 0, 0)`;
+        void el.getBoundingClientRect();
       }
 
+      const leadEl = trackRefs.current[0];
+      if (leadEl) {
+        const onEnd = (ev: TransitionEvent) => {
+          if (ev.propertyName === 'transform') {
+            leadEl.removeEventListener('transitionend', onEnd);
+            finalizeSpin();
+          }
+        };
+        leadEl.addEventListener('transitionend', onEnd);
+      }
+
+      for (let t = 0; t < effectiveCount; t++) {
+        const el = trackRefs.current[t];
+        if (!el) continue;
+        el.style.transition = `transform ${durationSec}s cubic-bezier(0.10, 0.88, 0.16, 1)`;
+        el.style.transform = `translate3d(${targetOffsets[t].toFixed(2)}px, 0, 0)`;
+      }
+
+      // Passive rAF observer reading compositor matrix m41 strictly for Web Audio ticks
       const startTime = performance.now();
       let lastSlotCrossed = Math.floor((centerX - START_OFFSET) / SLOT_STEP);
 
-      const step = (now: number) => {
-        const elapsed = now - startTime;
-        const progress = Math.min(1, elapsed / durationMs);
-        // Smooth quartic-ish deceleration curve
-        const eased = 1 - Math.pow(1 - progress, 4.4);
-
-        for (let t = 0; t < effectiveCount; t++) {
-          const el = trackRefs.current[t];
-          if (!el) continue;
-          const x = START_OFFSET + (targetOffsets[t] - START_OFFSET) * eased;
-          el.style.transform = `translate3d(${x.toFixed(2)}px, 0, 0)`;
-
-          if (t === 0) {
-            const currentSlot = Math.floor((centerX - x) / SLOT_STEP);
-            if (currentSlot !== lastSlotCrossed) {
-              lastSlotCrossed = currentSlot;
-              soundFX.playTick(560 + (1 - progress) * 320);
-            }
+      const watchTicks = (now: number) => {
+        if (finalized) return;
+        const el = trackRefs.current[0];
+        if (el) {
+          const matrix = new DOMMatrixReadOnly(getComputedStyle(el).transform);
+          const currentX = matrix.m41;
+          const currentSlot = Math.floor((centerX - currentX) / SLOT_STEP);
+          if (currentSlot !== lastSlotCrossed) {
+            lastSlotCrossed = currentSlot;
+            const p = Math.min(1, (now - startTime) / durationMs);
+            soundFX.playTick(560 + (1 - p) * 320);
           }
         }
-
-        if (progress < 1) {
-          rafRef.current = requestAnimationFrame(step);
-        } else {
-          rafRef.current = null;
-          setSpinning(false);
-          setLanded(true);
-          setWonItems(results);
-          onAddInventory(results);
-
-          const hasGold = results.some((r) => r.rarity === 'gold');
-          const hasHigh = results.some((r) => r.rarity === 'covert' || r.rarity === 'classified');
-          if (hasGold || hasHigh) {
-            soundFX.playRareDrop(hasGold);
-          }
-
-          results.forEach((r) => {
-            if (r.rarity === 'gold' || r.rarity === 'covert' || r.rarity === 'classified') {
-              onRecordRareDrop({
-                id: `drp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                player: playerNickname,
-                caseId: activeCase.id,
-                caseName: activeCase.nameEn,
-                weapon: r.weapon,
-                skinName: r.skinName,
-                rarity: r.rarity,
-                silhouette: r.silhouette,
-                palette: r.palette,
-                imageUrl: r.imageUrl,
-                price: r.price,
-                statTrak: r.statTrak,
-                createdAt: Date.now(),
-              });
-            }
-          });
+        if (now - startTime < durationMs + 100) {
+          tickRafRef.current = requestAnimationFrame(watchTicks);
         }
       };
+      tickRafRef.current = requestAnimationFrame(watchTicks);
 
-      rafRef.current = requestAnimationFrame(step);
+      // Safety fallback if browser tab was backgrounded during CSS transition
+      finishTimerRef.current = window.setTimeout(finalizeSpin, durationMs + 180);
     });
   };
 
@@ -308,13 +341,18 @@ export const CaseOpeningView: React.FC<CaseOpeningViewProps> = ({
         })}
       </div>
 
-      {/* Main Roulette Stage */}
+      {/* Main GPU Roulette Stage */}
       <section className="hud-glass rounded-2xl border border-slate-800 p-5 md:p-6">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="font-display text-xl font-bold uppercase text-white">
-              {lang === 'ru' ? activeCase.nameRu : activeCase.nameEn}
-            </h2>
+            <div className="flex items-center gap-2">
+              <h2 className="font-display text-xl font-bold uppercase text-white">
+                {lang === 'ru' ? activeCase.nameRu : activeCase.nameEn}
+              </h2>
+              <span className="rounded border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] text-cyan-300">
+                GPU 120FPS CUBIC-BEZIER
+              </span>
+            </div>
             <p className="text-xs text-slate-400">
               {lang === 'ru' ? activeCase.subtitleRu : activeCase.subtitleEn}
             </p>
@@ -365,12 +403,10 @@ export const CaseOpeningView: React.FC<CaseOpeningViewProps> = ({
           ref={containerRef}
           className="relative overflow-hidden rounded-xl border border-cyan-500/30 bg-[#050811] py-4 shadow-inner"
         >
-          {/* Center Laser Marker */}
           <div className="pointer-events-none absolute inset-y-0 left-1/2 z-20 w-0.5 -translate-x-1/2 bg-gradient-to-b from-cyan-400 via-[#ff5500] to-cyan-400 shadow-[0_0_16px_#ff5500]" />
           <div className="pointer-events-none absolute left-1/2 top-0 z-20 -translate-x-1/2 border-x-[7px] border-t-[9px] border-x-transparent border-t-[#ff5500]" />
           <div className="pointer-events-none absolute bottom-0 left-1/2 z-20 -translate-x-1/2 border-x-[7px] border-b-[9px] border-x-transparent border-b-cyan-400" />
 
-          {/* Edge fades */}
           <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-20 bg-gradient-to-r from-[#050811] to-transparent" />
           <div className="pointer-events-none absolute inset-y-0 right-0 z-10 w-20 bg-gradient-to-l from-[#050811] to-transparent" />
 

@@ -1,31 +1,59 @@
 import React from 'react';
-import { Shield, Radio, Cpu } from 'lucide-react';
+import { Shield, Radio, Cpu, Wifi } from 'lucide-react';
 import { Language, LiveDrop } from '../types';
 import { RARITY_META, resolveSkinImageUrl } from '../data/skins';
+import { WsStatus } from '../store/useAegisStore';
 
 interface LiveDropsTickerProps {
   drops: LiveDrop[];
+  latestDropId: string | null;
+  wsStatus: WsStatus;
+  wsPingMs: number | null;
+  onlinePeers: number;
   lang: Language;
   onSelectCase: (caseId: string) => void;
 }
 
-export const LiveDropsTicker: React.FC<LiveDropsTickerProps> = ({ drops, lang, onSelectCase }) => {
+export const LiveDropsTicker: React.FC<LiveDropsTickerProps> = ({
+  drops,
+  latestDropId,
+  wsStatus,
+  wsPingMs,
+  onlinePeers,
+  lang,
+  onSelectCase,
+}) => {
   const items = [...drops, ...drops];
 
   return (
     <div className="border-b border-cyan-500/15 bg-[#04060b]/95 text-xs">
       <div className="mx-auto flex max-w-[1440px] items-center gap-3 px-3 py-1.5">
-        {/* Live telemetry pill */}
-        <div className="hidden shrink-0 items-center gap-3 border-r border-slate-800 pr-3 sm:flex">
+        {/* Live WebSocket + Telemetry Pill */}
+        <div className="hidden shrink-0 items-center gap-2.5 border-r border-slate-800 pr-3 sm:flex">
+          <span
+            className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 font-mono text-[10px] font-bold ${
+              wsStatus === 'connected'
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+            }`}
+          >
+            <Wifi className="h-3 w-3" />
+            {wsStatus === 'connected'
+              ? `WS LIVE${wsPingMs !== null ? ` • ${wsPingMs}ms` : ''}`
+              : wsStatus === 'reconnecting'
+              ? 'WS RECONNECT'
+              : 'WS CONNECT'}
+          </span>
+
           <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-emerald-400">
             <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
-            1,428 {lang === 'ru' ? 'В ПОИСКЕ 5x5' : 'IN 5v5 QUEUE'}
+            {1427 + onlinePeers} {lang === 'ru' ? 'ОНЛАЙН' : 'ONLINE'}
           </span>
-          <span className="hidden items-center gap-1 font-mono text-[11px] text-cyan-400 lg:inline-flex">
+          <span className="hidden items-center gap-1 font-mono text-[11px] text-cyan-400 xl:inline-flex">
             <Shield className="h-3 w-3" />
             AEGIS AC v4.2
           </span>
-          <span className="hidden items-center gap-1 font-mono text-[11px] text-slate-400 xl:inline-flex">
+          <span className="hidden items-center gap-1 font-mono text-[11px] text-slate-400 2xl:inline-flex">
             <Cpu className="h-3 w-3 text-[#ff5500]" />
             128-SUBTICK
           </span>
@@ -47,14 +75,25 @@ export const LiveDropsTicker: React.FC<LiveDropsTickerProps> = ({ drops, lang, o
                 weapon: d.weapon,
                 skinName: d.skinName,
               });
+              const isFresh = d.id === latestDropId && idx < drops.length;
               return (
                 <button
                   key={`${d.id}-${idx}`}
                   onClick={() => onSelectCase(d.caseId)}
-                  className="group flex shrink-0 items-center gap-2 rounded border border-slate-800/90 bg-slate-900/70 px-2.5 py-1 transition hover:border-cyan-400/50 hover:bg-slate-800/80"
+                  className={`group flex shrink-0 items-center gap-2 rounded border px-2.5 py-1 transition hover:border-cyan-400/50 hover:bg-slate-800/80 ${
+                    isFresh
+                      ? 'border-amber-400 bg-amber-500/15 shadow-[0_0_12px_rgba(251,191,36,0.35)]'
+                      : 'border-slate-800/90 bg-slate-900/70'
+                  }`}
                 >
                   {imgUrl ? (
-                    <img src={imgUrl} alt="" className="h-5 w-7 object-contain" loading="lazy" referrerPolicy="no-referrer" />
+                    <img
+                      src={imgUrl}
+                      alt=""
+                      className="h-5 w-7 object-contain"
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                    />
                   ) : (
                     <span
                       className="h-2 w-2 rounded-full"

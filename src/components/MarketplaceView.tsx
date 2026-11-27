@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { Suspense, lazy, useMemo, useState } from 'react';
 import {
   Search,
   ShoppingCart,
@@ -8,11 +8,14 @@ import {
   X,
   Sparkles,
   Check,
+  Box,
 } from 'lucide-react';
 import { InventoryItem, Language, MarketListing, Rarity, WeaponCategory } from '../types';
 import { RARITY_META } from '../data/skins';
 import { WeaponArtwork } from './WeaponArtwork';
 import { soundFX } from '../utils/sound';
+
+const ThreeSkinStage = lazy(() => import('./ThreeSkinStage'));
 
 interface MarketplaceViewProps {
   lang: Language;
@@ -37,6 +40,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
   const [statTrakOnly, setStatTrakOnly] = useState(false);
   const [sortBy, setSortBy] = useState<'price-desc' | 'price-asc' | 'float-asc'>('price-desc');
   const [inspectItem, setInspectItem] = useState<MarketListing | null>(null);
+  const [inspectMode, setInspectMode] = useState<'3d' | '2d'>('3d');
   const [sellModalOpen, setSellModalOpen] = useState(false);
   const [selectedInvUid, setSelectedInvUid] = useState<string>(inventory[0]?.uid ?? '');
   const [sellPrice, setSellPrice] = useState<string>('99.00');
@@ -321,17 +325,52 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
             </div>
 
             <div className="my-4 rounded-xl border border-slate-800 bg-[#050811] p-4">
-              <WeaponArtwork
-                silhouette={inspectItem.silhouette}
-                palette={inspectItem.palette}
-                patternStyle={inspectItem.patternStyle}
-                rarity={inspectItem.rarity}
-                imageUrl={inspectItem.imageUrl}
-                holo
-                interactive3D
-                className="h-56 w-full cursor-grab"
-              />
-              <p className="mt-1 text-center font-mono text-[10px] text-slate-500">
+              <div className="mb-2 flex justify-end gap-1.5">
+                {(['3d', '2d'] as const).map((m) => (
+                  <button
+                    key={m}
+                    onClick={() => setInspectMode(m)}
+                    className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-mono text-[10px] font-bold uppercase ${
+                      inspectMode === m
+                        ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/50'
+                        : 'bg-slate-900 text-slate-400 border border-slate-800'
+                    }`}
+                  >
+                    <Box className="h-3 w-3" />
+                    {m === '3d' ? '3D WebGL' : '2D HD'}
+                  </button>
+                ))}
+              </div>
+              {inspectMode === '3d' && inspectItem.imageUrl ? (
+                <Suspense
+                  fallback={
+                    <div className="flex h-56 items-center justify-center font-mono text-xs text-cyan-300">
+                      Loading Three.js 3D Stage...
+                    </div>
+                  }
+                >
+                  <ThreeSkinStage
+                    imageUrl={inspectItem.imageUrl}
+                    rarityColor={RARITY_META[inspectItem.rarity].color}
+                    className="h-56 w-full"
+                  />
+                </Suspense>
+              ) : (
+                <WeaponArtwork
+                  silhouette={inspectItem.silhouette}
+                  palette={inspectItem.palette}
+                  patternStyle={inspectItem.patternStyle}
+                  rarity={inspectItem.rarity}
+                  imageUrl={inspectItem.imageUrl}
+                  templateId={inspectItem.templateId}
+                  weaponName={inspectItem.weapon}
+                  skinName={inspectItem.skinName}
+                  holo
+                  interactive3D
+                  className="h-56 w-full cursor-grab"
+                />
+              )}
+              <p className="mt-2 text-center font-mono text-[10px] text-slate-500">
                 <Sparkles className="mr-1 inline h-3 w-3 text-cyan-400" />
                 {lang === 'ru' ? 'Наведите курсор для 3D-осмотра' : 'Move cursor for 3D tilt inspection'}
               </p>

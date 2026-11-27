@@ -1,3 +1,5 @@
+import { DurableObject } from 'cloudflare:workers';
+
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
@@ -6,6 +8,60 @@ function json(data, status = 200) {
       'cache-control': 'no-store',
     },
   });
+}
+
+export class LiveHubDO extends DurableObject {
+  async fetch(request) {
+    if (request.headers.get('Upgrade') !== 'websocket') {
+      return new Response('Expected Upgrade: websocket', { status: 426 });
+    }
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+
+    this.ctx.acceptWebSocket(server);
+    const online = this.ctx.getWebSockets().length;
+
+    try {
+      server.send(JSON.stringify({ type: 'welcome', online }));
+    } catch {}
+
+    await this.broadcast({ type: 'presence', online });
+
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(ws, message) {
+    try {
+      const data = JSON.parse(typeof message === 'string' ? message : new TextDecoder().decode(message));
+      if (data?.type === 'ping') {
+        ws.send(
+          JSON.stringify({
+            type: 'pong',
+            clientTs: data.clientTs || Date.now(),
+            online: this.ctx.getWebSockets().length,
+          })
+        );
+      }
+    } catch {}
+  }
+
+  async webSocketClose(ws, code, reason) {
+    if (code >= 1000 && code < 5000 && ![1004, 1005, 1006, 1015].includes(code)) {
+      ws.close(code, reason);
+    } else {
+      ws.close();
+    }
+    await this.broadcast({ type: 'presence', online: Math.max(0, this.ctx.getWebSockets().length - 1) });
+  }
+
+  async broadcast(event) {
+    const payload = JSON.stringify(event);
+    for (const sock of this.ctx.getWebSockets()) {
+      try {
+        sock.send(payload);
+      } catch {}
+    }
+  }
 }
 
 async function ensureSchema(db) {
@@ -175,12 +231,49 @@ async function querySteamMaster(addr) {
   }
 }
 
+function broadcastEvent(env, ctx, event) {
+  if (!env.LIVE_HUB) return;
+  const stub = env.LIVE_HUB.get(env.LIVE_HUB.idFromName('global-hub'));
+  ctx.waitUntil(stub.broadcast(event).catch(() => {}));
+}
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
     if (!url.pathname.startsWith('/api/')) {
       return env.ASSETS.fetch(request);
+    }
+
+    if (url.pathname === '/api/ws') {
+      if (!env.LIVE_HUB) return json({ error: 'LIVE_HUB binding missing' }, 500);
+      const stub = env.LIVE_HUB.get(env.LIVE_HUB.idFromName('global-hub'));
+      return stub.fetch(request);
+    }
+
+    if (url.pathname === '/api/img-proxy' && request.method === 'GET') {
+      const target = url.searchParams.get('url') || '';
+      try {
+        const parsed = new URL(target);
+        if (
+          parsed.protocol !== 'https:' ||
+          (parsed.hostname !== 'community.akamai.steamstatic.com' &&
+            parsed.hostname !== 'cdn.steamstatic.com')
+        ) {
+          return json({ error: 'Disallowed host' }, 403);
+        }
+        const upstream = await fetch(parsed.toString(), {
+          cf: { cacheEverything: true, cacheTtl: 604800 },
+        });
+        if (!upstream.ok) return new Response('Upstream error', { status: upstream.status });
+        const headers = new Headers();
+        headers.set('content-type', upstream.headers.get('content-type') || 'image/png');
+        headers.set('access-control-allow-origin', '*');
+        headers.set('cache-control', 'public, max-age=604800');
+        return new Response(upstream.body, { status: 200, headers });
+      } catch {
+        return json({ error: 'Invalid url' }, 400);
+      }
     }
 
     const db = env.DB;
@@ -216,6 +309,7 @@ export default {
           .prepare('INSERT OR REPLACE INTO lobbies (id, payload, created_at) VALUES (?, ?, ?)')
           .bind(id, JSON.stringify(lobby), createdAt)
           .run();
+        broadcastEvent(env, ctx, { type: 'lobby_upsert', lobby });
         return json({ ok: true, lobby }, 201);
       }
 
@@ -236,6 +330,7 @@ export default {
           .prepare('UPDATE lobbies SET payload = ? WHERE id = ?')
           .bind(JSON.stringify(lobby), lobby.id)
           .run();
+        broadcastEvent(env, ctx, { type: 'lobby_upsert', lobby });
         return json({ ok: true, lobby });
       }
 
@@ -248,6 +343,7 @@ export default {
           .prepare("INSERT OR REPLACE INTO market_listings (id, payload, status, created_at) VALUES (?, ?, 'active', ?)")
           .bind(id, JSON.stringify(listing), createdAt)
           .run();
+        broadcastEvent(env, ctx, { type: 'market_listed', listing });
         return json({ ok: true, listing }, 201);
       }
 
@@ -260,6 +356,7 @@ export default {
         if (!res.meta || res.meta.changes === 0) {
           return json({ error: 'Listing unavailable' }, 409);
         }
+        broadcastEvent(env, ctx, { type: 'market_sold', listingId: String(listingId) });
         return json({ ok: true });
       }
 
@@ -272,6 +369,7 @@ export default {
           .prepare('INSERT OR REPLACE INTO live_drops (id, payload, created_at) VALUES (?, ?, ?)')
           .bind(id, JSON.stringify(drop), createdAt)
           .run();
+        broadcastEvent(env, ctx, { type: 'drop', drop });
         return json({ ok: true, drop }, 201);
       }
 
@@ -330,6 +428,7 @@ export default {
           .bind(id, rawAddr, JSON.stringify(server), now)
           .run();
 
+        broadcastEvent(env, ctx, { type: 'server_added', server });
         return json({ ok: true, server }, 201);
       }
 
